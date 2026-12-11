@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { chatbotAPI, getAccessToken } from "../api";
 
 const WHATSAPP_NUMBER = (
-  import.meta.env?.VITE_WHATSAPP_NUMBER || "254700000000"
+  import.meta.env?.VITE_WHATSAPP_NUMBER || "254743952008"
 ).replace(/\D/g, "");
 
 const QUICK_PROMPTS = [

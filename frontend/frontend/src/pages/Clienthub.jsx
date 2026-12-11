@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { complaintsAPI, getStoredUser, ordersAPI } from "../api";
+import Payment from "./Payment";
 
 const SERVICE_LABELS = {
   queue_holding: "Queue Holding",
@@ -55,6 +56,53 @@ const styles = {
     color: "#ffffff",
     fontWeight: 700,
     fontSize: "0.92rem",
+  },
+  paymentNav: {
+    display: "flex",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "12px",
+    padding: "14px 18px",
+    borderRadius: "16px",
+    background: "linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)",
+    border: "1.5px solid #f59e0b",
+    boxShadow: "0 4px 14px rgba(245, 158, 11, 0.14)",
+  },
+  paymentNavLeft: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "10px",
+  },
+  paymentBadge: {
+    padding: "4px 10px",
+    borderRadius: "999px",
+    backgroundColor: "#b45309",
+    color: "#ffffff",
+    fontSize: "0.75rem",
+    fontWeight: 800,
+    letterSpacing: "0.03em",
+  },
+  paymentChip: {
+    padding: "6px 12px",
+    borderRadius: "10px",
+    border: "1px solid #d97706",
+    backgroundColor: "#ffffff",
+    color: "#92400e",
+    fontSize: "0.82rem",
+    fontWeight: 700,
+    cursor: "pointer",
+  },
+  paymentChipActive: {
+    padding: "6px 12px",
+    borderRadius: "10px",
+    border: "1.5px solid #15803d",
+    backgroundColor: "#dcfce7",
+    color: "#166534",
+    fontSize: "0.82rem",
+    fontWeight: 800,
+    cursor: "pointer",
   },
   statsGrid: {
     display: "grid",
@@ -146,6 +194,7 @@ export function ClientHub() {
   const trackedOrderIdRef = useRef(trackedOrderId);
   const [liveTracking, setLiveTracking] = useState(null);
   const [trackingLoading, setTrackingLoading] = useState(false);
+  const [activePaymentOrder, setActivePaymentOrder] = useState(null);
   const [commentDrafts, setCommentDrafts] = useState({});
   const [mpesaPhones, setMpesaPhones] = useState({});
   const [paymentModeByOrder, setPaymentModeByOrder] = useState({});
@@ -163,7 +212,10 @@ export function ClientHub() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ordData, compData] = await Promise.all([ordersAPI.list(), complaintsAPI.list()]);
+      const [ordData, compData] = await Promise.all([
+        ordersAPI.list(),
+        complaintsAPI.list(),
+      ]);
       const list = Array.isArray(ordData) ? ordData : ordData?.results || [];
       setOrders(list);
       setComplaints(Array.isArray(compData) ? compData : compData?.results || []);
@@ -171,7 +223,9 @@ export function ClientHub() {
       if (!trackedOrderIdRef.current && list.length > 0) {
         const active =
           list.find((o) =>
-            ["assigned", "en_route", "in_progress", "in_queue", "paid"].includes(o.status)
+            ["assigned", "en_route", "in_progress", "in_queue", "paid"].includes(
+              o.status
+            )
           ) || list[0];
         if (active) {
           setTrackedOrderId(active.id);
@@ -217,8 +271,15 @@ export function ClientHub() {
     };
   }, [trackedOrderId]);
 
+  const quotedOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.status === "awaiting_payment" && Number(o.amount_kes || 0) > 0
+      ),
+    [orders]
+  );
+
   const metrics = useMemo(() => {
-    const awaiting = orders.filter((o) => o.status === "awaiting_payment");
     const completed = orders.filter((o) => o.status === "completed");
     const openComplaints = complaints.filter((c) => c.status !== "resolved");
     const totalSpentKes = orders
@@ -227,17 +288,23 @@ export function ClientHub() {
 
     return {
       totalOrders: orders.length,
-      awaitingCount: awaiting.length,
+      awaitingCount: quotedOrders.length,
       completedCount: completed.length,
       openComplaintsCount: openComplaints.length,
       totalSpentKes,
     };
-  }, [orders, complaints]);
+  }, [orders, complaints, quotedOrders]);
 
   const visibleOrders = useMemo(() => {
     if (statusFilter === "all") return orders;
     return orders.filter((o) => o.status === statusFilter);
   }, [orders, statusFilter]);
+
+  const openPaymentPrompt = (order) => {
+    if (!order) return;
+    setTrackedOrderId(order.id);
+    setActivePaymentOrder(order);
+  };
 
   const handleSaveComment = async (orderId) => {
     const text = (commentDrafts[orderId] || "").trim();
@@ -251,25 +318,6 @@ export function ClientHub() {
       await loadData();
     } catch (err) {
       setBanner(err?.message || "Failed to save comment.");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleMpesaPay = async (order) => {
-    const phone = (mpesaPhones[order.id] ?? user?.phone_number ?? "").trim();
-    if (!phone) {
-      setBanner("Enter your M-Pesa phone number (e.g. 0712345678) first.");
-      return;
-    }
-    setBusyId(`mpesa-${order.id}`);
-    setBanner("");
-    try {
-      const res = await ordersAPI.mpesaStkPush(order.id, phone);
-      setBanner(res?.message || `Payment confirmed for Order #${order.id}.`);
-      await loadData();
-    } catch (err) {
-      setBanner(err?.message || "M-Pesa payment request failed.");
     } finally {
       setBusyId(null);
     }
@@ -291,7 +339,9 @@ export function ClientHub() {
         amount_kes: Number(order.amount_kes),
       });
       setManualReceiptByOrder((prev) => ({ ...prev, [order.id]: "" }));
-      setBanner(res?.message || `Manual payment (${receipt}) recorded for Order #${order.id}.`);
+      setBanner(
+        res?.message || `Manual payment (${receipt}) recorded for Order #${order.id}.`
+      );
       await loadData();
     } catch (err) {
       setBanner(err?.message || "Could not record manual M-Pesa payment.");
@@ -305,6 +355,9 @@ export function ClientHub() {
     setBanner("");
     try {
       await ordersAPI.cancel(orderId);
+      if (activePaymentOrder?.id === orderId) {
+        setActivePaymentOrder(null);
+      }
       setBanner(`Order #${orderId} cancelled.`);
       await loadData();
     } catch (err) {
@@ -337,8 +390,10 @@ export function ClientHub() {
     }
   };
 
-  const lat = liveTracking?.lat ?? -1.286389;
-  const lng = liveTracking?.lng ?? 36.817223;
+  const latNum = Number(liveTracking?.lat ?? -1.286389);
+  const lngNum = Number(liveTracking?.lng ?? 36.817223);
+  const lat = Number.isFinite(latNum) ? latNum : -1.286389;
+  const lng = Number.isFinite(lngNum) ? lngNum : 36.817223;
 
   return (
     <div style={styles.wrap}>
@@ -356,6 +411,61 @@ export function ClientHub() {
         </Link>
       </div>
 
+      {/* Payment Navbar: appears automatically when admin sets a quote */}
+      {quotedOrders.length > 0 && (
+        <nav aria-label="Payment Quotes Navigation" style={styles.paymentNav}>
+          <div style={styles.paymentNavLeft}>
+            <span style={styles.paymentBadge}>
+              {quotedOrders.length} QUOTE{quotedOrders.length > 1 ? "S" : ""} READY
+            </span>
+            <strong style={{ color: "#78350f", fontSize: "0.92rem" }}>
+              M-Pesa Payment Bar:
+            </strong>
+            {quotedOrders.map((qo) => {
+              const isSelected = activePaymentOrder?.id === qo.id;
+              return (
+                <button
+                  key={qo.id}
+                  type="button"
+                  onClick={() => openPaymentPrompt(qo)}
+                  style={isSelected ? styles.paymentChipActive : styles.paymentChip}
+                >
+                  #{qo.id} • {qo.location_or_office} (KES{" "}
+                  {Number(qo.amount_kes).toLocaleString()})
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+            <button
+              type="button"
+              onClick={() => openPaymentPrompt(activePaymentOrder || quotedOrders[0])}
+              style={{
+                ...styles.btnGreen,
+                padding: "9px 16px",
+                fontSize: "0.88rem",
+              }}
+            >
+              {activePaymentOrder
+                ? `Paying Order #${activePaymentOrder.id}`
+                : `Prompt M-Pesa Payment (KES ${Number(
+                    quotedOrders[0].amount_kes
+                  ).toLocaleString()})`}
+            </button>
+            {activePaymentOrder && (
+              <button
+                type="button"
+                onClick={() => setActivePaymentOrder(null)}
+                style={styles.btnOutline}
+              >
+                Hide Form
+              </button>
+            )}
+          </div>
+        </nav>
+      )}
+
       {banner && (
         <div
           style={{
@@ -367,6 +477,33 @@ export function ClientHub() {
           }}
         >
           {banner}
+        </div>
+      )}
+
+      {/* Interactive M-Pesa STK Push Drawer */}
+      {activePaymentOrder && (
+        <div
+          style={{
+            ...styles.panel,
+            border: "1.5px solid #16a34a",
+            backgroundColor: "var(--primary-light, #f0fdf4)",
+          }}
+        >
+          <Payment
+            order={activePaymentOrder}
+            onClose={() => setActivePaymentOrder(null)}
+            onPaid={async (updatedOrder) => {
+              setBanner(
+                `Payment confirmed for Order #${updatedOrder.id}${
+                  updatedOrder.mpesa_receipt
+                    ? ` (Receipt: ${updatedOrder.mpesa_receipt})`
+                    : ""
+                }.`
+              );
+              setActivePaymentOrder(null);
+              await loadData();
+            }}
+          />
         </div>
       )}
 
@@ -419,24 +556,29 @@ export function ClientHub() {
           >
             <h2 style={{ margin: 0, fontSize: "1.2rem" }}>My Queue Orders</h2>
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-              {["all", "pending_quote", "awaiting_payment", "paid", "in_progress", "completed"].map(
-                (st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setStatusFilter(st)}
-                    style={{
-                      ...styles.btnOutline,
-                      backgroundColor:
-                        statusFilter === st ? "var(--primary-light, #f0fdf4)" : "transparent",
-                      borderColor: statusFilter === st ? "#15803d" : "var(--border, #e5e7eb)",
-                      color: statusFilter === st ? "#15803d" : "var(--text-main)",
-                    }}
-                  >
-                    {st === "all" ? "All" : STATUS_META[st]?.label || st}
-                  </button>
-                )
-              )}
+              {[
+                "all",
+                "pending_quote",
+                "awaiting_payment",
+                "paid",
+                "in_progress",
+                "completed",
+              ].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  style={{
+                    ...styles.btnOutline,
+                    backgroundColor:
+                      statusFilter === st ? "var(--primary-light, #f0fdf4)" : "transparent",
+                    borderColor: statusFilter === st ? "#15803d" : "var(--border, #e5e7eb)",
+                    color: statusFilter === st ? "#15803d" : "var(--text-main)",
+                  }}
+                >
+                  {st === "all" ? "All" : STATUS_META[st]?.label || st}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -461,6 +603,7 @@ export function ClientHub() {
               const isTracked = trackedOrderId === order.id;
               const payMode = paymentModeByOrder[order.id] || "stk";
               const quotedAmount = Number(order.amount_kes || 0);
+              const canPayNow = order.status === "awaiting_payment" && quotedAmount > 0;
 
               return (
                 <div
@@ -483,6 +626,19 @@ export function ClientHub() {
                       #{order.id} • {order.location_or_office}
                     </strong>
                     <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      {canPayNow && (
+                        <button
+                          type="button"
+                          onClick={() => openPaymentPrompt(order)}
+                          style={{
+                            ...styles.btnGreen,
+                            padding: "4px 12px",
+                            fontSize: "0.78rem",
+                          }}
+                        >
+                          Pay Now (KES {quotedAmount.toLocaleString()})
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setTrackedOrderId(order.id)}
@@ -515,7 +671,10 @@ export function ClientHub() {
 
                   <p style={{ margin: "8px 0", fontSize: "0.9rem" }}>
                     Service:{" "}
-                    <strong>{SERVICE_LABELS[order.service_type] || order.service_type}</strong> •{" "}
+                    <strong>
+                      {SERVICE_LABELS[order.service_type] || order.service_type}
+                    </strong>{" "}
+                    •{" "}
                     {order.status === "pending_quote" ? (
                       <strong style={{ color: "#6b21a8" }}>Awaiting Admin Quote</strong>
                     ) : (
@@ -526,7 +685,13 @@ export function ClientHub() {
                     {order.mpesa_receipt ? ` • Receipt: ${order.mpesa_receipt}` : ""}
                   </p>
 
-                  <p style={{ margin: "0 0 10px", fontSize: "0.84rem", color: "var(--text-muted)" }}>
+                  <p
+                    style={{
+                      margin: "0 0 10px",
+                      fontSize: "0.84rem",
+                      color: "var(--text-muted)",
+                    }}
+                  >
                     Assistant:{" "}
                     {order.assistant_username ? (
                       <>
@@ -534,7 +699,7 @@ export function ClientHub() {
                         {order.assistant_phone ? (
                           <>
                             {" "}
-                            • Phone:{" "}
+                            - Phone:{" "}
                             <a
                               href={`tel:${order.assistant_phone}`}
                               style={{ color: "#15803d", fontWeight: 700 }}
@@ -569,7 +734,10 @@ export function ClientHub() {
                     placeholder="Add or update a comment / instruction for this order..."
                     value={commentDrafts[order.id] || ""}
                     onChange={(e) =>
-                      setCommentDrafts((prev) => ({ ...prev, [order.id]: e.target.value }))
+                      setCommentDrafts((prev) => ({
+                        ...prev,
+                        [order.id]: e.target.value,
+                      }))
                     }
                     style={styles.input}
                   />
@@ -622,11 +790,21 @@ export function ClientHub() {
                         border: "1px solid var(--border, #e5e7eb)",
                       }}
                     >
-                      <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: "8px",
+                          marginBottom: "10px",
+                          flexWrap: "wrap",
+                        }}
+                      >
                         <button
                           type="button"
                           onClick={() =>
-                            setPaymentModeByOrder((prev) => ({ ...prev, [order.id]: "stk" }))
+                            setPaymentModeByOrder((prev) => ({
+                              ...prev,
+                              [order.id]: "stk",
+                            }))
                           }
                           style={{
                             ...styles.btnOutline,
@@ -642,7 +820,10 @@ export function ClientHub() {
                         <button
                           type="button"
                           onClick={() =>
-                            setPaymentModeByOrder((prev) => ({ ...prev, [order.id]: "manual" }))
+                            setPaymentModeByOrder((prev) => ({
+                              ...prev,
+                              [order.id]: "manual",
+                            }))
                           }
                           style={{
                             ...styles.btnOutline,
@@ -657,42 +838,44 @@ export function ClientHub() {
                         </button>
                       </div>
 
-                      <input
-                        type="tel"
-                        placeholder="M-Pesa phone (e.g. 0712345678)"
-                        value={mpesaPhones[order.id] ?? user?.phone_number ?? ""}
-                        onChange={(e) =>
-                          setMpesaPhones((prev) => ({ ...prev, [order.id]: e.target.value }))
-                        }
-                        style={styles.input}
-                      />
-
                       {payMode === "manual" && (
-                        <input
-                          type="text"
-                          placeholder="M-Pesa Transaction Code (e.g. UCD81K9L2P)"
-                          value={manualReceiptByOrder[order.id] || ""}
-                          onChange={(e) =>
-                            setManualReceiptByOrder((prev) => ({
-                              ...prev,
-                              [order.id]: e.target.value.toUpperCase(),
-                            }))
-                          }
-                          style={styles.input}
-                        />
+                        <>
+                          <input
+                            type="tel"
+                            placeholder="M-Pesa phone (e.g. 0712345678)"
+                            value={mpesaPhones[order.id] ?? user?.phone_number ?? ""}
+                            onChange={(e) =>
+                              setMpesaPhones((prev) => ({
+                                ...prev,
+                                [order.id]: e.target.value,
+                              }))
+                            }
+                            style={styles.input}
+                          />
+
+                          <input
+                            type="text"
+                            placeholder="M-Pesa Transaction Code (e.g. UCD81K9L2P)"
+                            value={manualReceiptByOrder[order.id] || ""}
+                            onChange={(e) =>
+                              setManualReceiptByOrder((prev) => ({
+                                ...prev,
+                                [order.id]: e.target.value.toUpperCase(),
+                              }))
+                            }
+                            style={styles.input}
+                          />
+                        </>
                       )}
 
                       <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                         {payMode === "stk" ? (
                           <button
                             type="button"
-                            disabled={busyId === `mpesa-${order.id}`}
-                            onClick={() => handleMpesaPay(order)}
+                            onClick={() => openPaymentPrompt(order)}
                             style={styles.btnGreen}
                           >
-                            {busyId === `mpesa-${order.id}`
-                              ? "Sending Prompt..."
-                              : `Pay KES ${quotedAmount.toLocaleString()} via STK Push`}
+                            Enter Phone &amp; Pay (KES {quotedAmount.toLocaleString()} STK)
                           </button>
                         ) : (
                           <button
@@ -752,7 +935,9 @@ export function ClientHub() {
             </div>
 
             {!trackedOrderId ? (
-              <p style={styles.sub}>Select an order to view live errand progress and map.</p>
+              <p style={styles.sub}>
+                Select an order to view live errand progress and map.
+              </p>
             ) : trackingLoading && !liveTracking ? (
               <p style={styles.sub}>Loading live tracking feed...</p>
             ) : (
@@ -768,14 +953,20 @@ export function ClientHub() {
                         ? `${liveTracking.eta_minutes} mins`
                         : "Calculating"}
                     </strong>{" "}
-                    • Assistant:{" "}
-                    <strong>{liveTracking?.assistant_username || "Pending assignment"}</strong>
+                    - Assistant:{" "}
+                    <strong>
+                      {liveTracking?.assistant_username || "Pending assignment"}
+                    </strong>
                   </div>
                   {liveTracking?.assistant_phone && (
                     <div style={{ marginTop: "8px" }}>
                       <a
                         href={`tel:${liveTracking.assistant_phone}`}
-                        style={{ ...styles.btnGreen, display: "inline-block", textDecoration: "none" }}
+                        style={{
+                          ...styles.btnGreen,
+                          display: "inline-block",
+                          textDecoration: "none",
+                        }}
                       >
                         Call Assistant ({liveTracking.assistant_phone})
                       </a>
@@ -787,16 +978,31 @@ export function ClientHub() {
                   title="Live Client Order Map"
                   width="100%"
                   height="240"
-                  style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: "12px" }}
-                  src={`https://www.openstreetmap.org/export/embed.html?bbox=${lng - 0.008}%2C${lat - 0.008}%2C${lng + 0.008}%2C${lat + 0.008}&layer=mapnik&marker=${lat}%2C${lng}`}
+                  style={{
+                    border: "1px solid var(--border, #e5e7eb)",
+                    borderRadius: "12px",
+                  }}
+                  src={`https://www.openstreetmap.org/export/embed.html?bbox=${
+                    lng - 0.008
+                  }%2C${lat - 0.008}%2C${lng + 0.008}%2C${
+                    lat + 0.008
+                  }&layer=mapnik&marker=${lat}%2C${lng}`}
                 />
               </div>
             )}
           </section>
 
           <section style={styles.panel}>
-            <h2 style={{ margin: "0 0 6px", fontSize: "1.2rem" }}>Raise a Complaint</h2>
-            <p style={{ margin: "0 0 14px", fontSize: "0.86rem", color: "var(--text-muted)" }}>
+            <h2 style={{ margin: "0 0 6px", fontSize: "1.2rem" }}>
+              Raise a Complaint
+            </h2>
+            <p
+              style={{
+                margin: "0 0 14px",
+                fontSize: "0.86rem",
+                color: "var(--text-muted)",
+              }}
+            >
               Report a delay, missed instruction, or payment concern.
             </p>
 
@@ -857,24 +1063,45 @@ export function ClientHub() {
             </h3>
 
             {complaints.length === 0 ? (
-              <p style={{ margin: 0, fontSize: "0.86rem", color: "var(--text-muted)" }}>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: "0.86rem",
+                  color: "var(--text-muted)",
+                }}
+              >
                 No complaints submitted.
               </p>
             ) : (
               complaints.map((cp) => (
                 <div key={cp.id} style={styles.orderCard}>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      gap: "8px",
+                    }}
+                  >
                     <strong>{cp.subject}</strong>
-                    <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#15803d" }}>
+                    <span
+                      style={{
+                        fontSize: "0.78rem",
+                        fontWeight: 700,
+                        color: "#15803d",
+                      }}
+                    >
                       {cp.status}
                     </span>
                   </div>
-                  {cp.order && (
-                    <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "2px" }}>
-                      Order #{cp.order}
-                    </div>
-                  )}
-                  <p style={{ margin: "6px 0 0", fontSize: "0.86rem" }}>{cp.message}</p>
+                  <p
+                    style={{
+                      margin: "6px 0 0",
+                      fontSize: "0.84rem",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    {cp.message}
+                  </p>
                 </div>
               ))
             )}

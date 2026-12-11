@@ -10,6 +10,12 @@ class UserProfile(models.Model):
         ("assistant", "Queue Assistant"),
     ]
 
+    SIGNIN_STATUS_CHOICES = [
+        ("pending", "Pending Sign-In Approval"),
+        ("approved", "Approved"),
+        ("cancelled", "Cancelled"),
+    ]
+
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -19,6 +25,18 @@ class UserProfile(models.Model):
     phone_number = models.CharField(max_length=20, unique=True)
     is_approved = models.BooleanField(default=True)
     approved_at = models.DateTimeField(null=True, blank=True)
+
+    # Email OTP & Admin Sign-In Approval fields
+    is_email_verified = models.BooleanField(default=False)
+    email_otp_code = models.CharField(max_length=6, blank=True, default="")
+    email_otp_expires_at = models.DateTimeField(null=True, blank=True)
+    signin_status = models.CharField(
+        max_length=20,
+        choices=SIGNIN_STATUS_CHOICES,
+        default="approved",
+    )
+    signin_reviewed_at = models.DateTimeField(null=True, blank=True)
+
     last_login_at = models.DateTimeField(null=True, blank=True)
     is_currently_online = models.BooleanField(default=False)
     is_available = models.BooleanField(default=True)
@@ -36,6 +54,19 @@ class UserProfile(models.Model):
         self.is_approved = True
         self.approved_at = timezone.now()
         self.save(update_fields=["is_approved", "approved_at"])
+
+    def approve_signin(self):
+        self.signin_status = "approved"
+        self.signin_reviewed_at = timezone.now()
+        self.save(update_fields=["signin_status", "signin_reviewed_at"])
+
+    def cancel_signin(self):
+        self.signin_status = "cancelled"
+        self.signin_reviewed_at = timezone.now()
+        self.is_currently_online = False
+        self.save(
+            update_fields=["signin_status", "signin_reviewed_at", "is_currently_online"]
+        )
 
     def mark_logged_in(self):
         self.last_login_at = timezone.now()
@@ -133,7 +164,13 @@ class QueueOrder(models.Model):
     )
     paid_at = models.DateTimeField(null=True, blank=True)
 
-    # Assistant Commission Disbursement fields
+    # Daraja STK Push tracking fields
+    stk_merchant_request_id = models.CharField(max_length=100, blank=True, default="")
+    stk_checkout_request_id = models.CharField(
+        max_length=100, blank=True, default="", db_index=True
+    )
+
+    # Assistant Commission Disbursement & Daraja B2C tracking fields
     commission_amount_kes = models.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -146,6 +183,12 @@ class QueueOrder(models.Model):
     )
     commission_reference = models.CharField(max_length=64, blank=True, default="")
     commission_paid_at = models.DateTimeField(null=True, blank=True)
+    b2c_conversation_id = models.CharField(
+        max_length=100, blank=True, default="", db_index=True
+    )
+    b2c_originator_conversation_id = models.CharField(
+        max_length=100, blank=True, default=""
+    )
 
     assigned_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

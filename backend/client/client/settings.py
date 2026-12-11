@@ -11,10 +11,44 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from datetime import timedelta
+import os
 from pathlib import Path
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
+import os
+from dotenv import load_dotenv
+
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+load_dotenv(BASE_DIR / ".env")
+
+
+MPESA_CONSUMER_KEY = os.getenv("MPESA_CONSUMER_KEY")
+MPESA_CONSUMER_SECRET = os.getenv("MPESA_CONSUMER_SECRET")
+MPESA_SHORTCODE = os.getenv("MPESA_SHORTCODE")
+MPESA_PASSKEY = os.getenv("MPESA_PASSKEY")
+MPESA_CALLBACK_URL = os.getenv("MPESA_CALLBACK_URL")
+MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT", "sandbox")
+
+
+# Build paths inside the project like this: BASE_DIR / 'subdir'.
+
+
+def _load_env_file(env_path: Path) -> None:
+    if not env_path.exists():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
+_load_env_file(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
@@ -39,16 +73,17 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'clientapp',
+    'corsheaders',
+    'payments',
 
     # third party apps
     'rest_framework',
-    'corsheaders',
     'rest_framework_simplejwt',
 ]
 
 MIDDLEWARE = [
-    'django.middleware.security.SecurityMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -125,14 +160,44 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 
-# Email
+# Email (Django 6.1 MAILERS)
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+
+_use_ssl = os.getenv('EMAIL_USE_SSL', 'False').lower() in ('1', 'true', 'yes')
+_use_tls = (
+    False
+    if _use_ssl
+    else os.getenv('EMAIL_USE_TLS', 'True').lower() in ('1', 'true', 'yes')
+)
+_smtp_user = os.getenv('EMAIL_HOST_USER', '').strip()
+_smtp_password = os.getenv('EMAIL_HOST_PASSWORD', '').strip()
 
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': os.getenv(
+            'EMAIL_BACKEND',
+            'django.core.mail.backends.smtp.EmailBackend',
+        ),
+        'OPTIONS': {
+            'host': os.getenv('EMAIL_HOST', 'smtp.gmail.com'),
+            'port': int(os.getenv('EMAIL_PORT', '465' if _use_ssl else '587')),
+            **({'username': _smtp_user} if _smtp_user else {}),
+            **({'password': _smtp_password} if _smtp_password else {}),
+            'use_tls': _use_tls,
+            'use_ssl': _use_ssl,
+        },
     },
 }
+
+DEFAULT_FROM_EMAIL = os.getenv(
+    'DEFAULT_FROM_EMAIL',
+    _smtp_user or 'no-reply@queueless.co.ke',
+)
+REQUIRE_EMAIL_OTP = os.getenv('REQUIRE_EMAIL_OTP', 'False').lower() in (
+    '1',
+    'true',
+    'yes',
+)
 
 
 REST_FRAMEWORK = {
@@ -149,7 +214,6 @@ SIMPLE_JWT = {
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
-
 
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",

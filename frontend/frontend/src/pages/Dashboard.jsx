@@ -18,6 +18,7 @@ function isOrderPaid(order) {
 
 export default function Dashboard() {
   const currentUser = getStoredUser();
+  const [registeredUsers, setRegisteredUsers] = useState([]);
   const [freeAssistants, setFreeAssistants] = useState([]);
   const [approvedAssistants, setApprovedAssistants] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -28,6 +29,7 @@ export default function Dashboard() {
   const [commissionDrafts, setCommissionDrafts] = useState({});
   const [payoutRefDrafts, setPayoutRefDrafts] = useState({});
   const [manualReceiptDrafts, setManualReceiptDrafts] = useState({});
+  const [userFilter, setUserFilter] = useState("");
   const [trackedOrderId, setTrackedOrderId] = useState(null);
   const [liveTracking, setLiveTracking] = useState(null);
   const [stageInput, setStageInput] = useState("");
@@ -45,6 +47,9 @@ export default function Dashboard() {
       const allOrders = Array.isArray(data?.client_requests)
         ? data.client_requests
         : [];
+      const usersList = Array.isArray(data?.registered_users)
+        ? data.registered_users
+        : [];
       const freeList = Array.isArray(data?.free_assistants)
         ? data.free_assistants
         : [];
@@ -55,6 +60,7 @@ export default function Dashboard() {
         ? data.payment_ledger
         : [];
 
+      setRegisteredUsers(usersList);
       setOrders(allOrders);
       setFreeAssistants(freeList);
       setApprovedAssistants(approvedList);
@@ -145,6 +151,22 @@ export default function Dashboard() {
     [orders]
   );
 
+  const filteredUsers = useMemo(() => {
+    const q = userFilter.trim().toLowerCase();
+    if (!q) return registeredUsers;
+    return registeredUsers.filter((u) =>
+      [
+        u.username,
+        u.email,
+        u.phone_number,
+        u.role,
+        u.signin_status,
+      ]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [registeredUsers, userFilter]);
+
   const filteredPaymentRecords = useMemo(() => {
     const q = paymentSearch.trim().toLowerCase();
     if (!q) return paidOrders;
@@ -167,6 +189,47 @@ export default function Dashboard() {
       );
     });
   }, [paidOrders, paymentSearch]);
+
+  const handleSigninReview = async (userObj, action) => {
+    if (busyOrderKey) return;
+    setBusyOrderKey(`signin-${action}-${userObj.id}`);
+    setErrorMsg("");
+    setStatusBanner("");
+    try {
+      const res = await adminAPI.reviewSignin(userObj.id, action);
+      setStatusBanner(
+        res?.message ||
+          `Sign-in ${action === "approve" ? "approved" : "cancelled"} for ${
+            userObj.username
+          }.`
+      );
+      await fetchDispatchData();
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to update user sign-in status.");
+    } finally {
+      setBusyOrderKey("");
+    }
+  };
+
+  const handleToggleAssistantApproval = async (userObj) => {
+    if (busyOrderKey) return;
+    const nextApproved = !userObj.is_approved;
+    setBusyOrderKey(`role-${userObj.id}`);
+    setErrorMsg("");
+    setStatusBanner("");
+    try {
+      const res = await adminAPI.approveAssistant(userObj.id, nextApproved);
+      setStatusBanner(
+        res?.message ||
+          `Updated assistant approval for ${userObj.username}.`
+      );
+      await fetchDispatchData();
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to update assistant approval.");
+    } finally {
+      setBusyOrderKey("");
+    }
+  };
 
   const handleSendQuote = async (order) => {
     const rawAmount =
@@ -267,6 +330,7 @@ export default function Dashboard() {
       const res = await adminAPI.disburseCommission(order.id, {
         commission_amount_kes: amountVal,
         commission_reference: refVal,
+        phone_number: order.assistant_phone || undefined,
       });
       setStatusBanner(
         res?.message ||
@@ -357,6 +421,14 @@ export default function Dashboard() {
           </button>
           <div style={kpiCardStyle}>
             <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+              Signed Users
+            </span>
+            <strong style={{ fontSize: "1.35rem", color: "#14532d" }}>
+              {registeredUsers.length}
+            </strong>
+          </div>
+          <div style={kpiCardStyle}>
+            <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
               Pending Quotes
             </span>
             <strong style={{ fontSize: "1.35rem", color: "#6b21a8" }}>
@@ -427,6 +499,232 @@ export default function Dashboard() {
           manage.py migrate`) and you are signed in as a superuser.
         </div>
       )}
+
+      {/* Signed Users & Sign-In Approval / Cancellation */}
+      <div style={{ ...panelStyle, marginBottom: "24px" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "12px",
+            marginBottom: "14px",
+          }}
+        >
+          <div>
+            <h2 style={{ ...panelTitleStyle, margin: 0 }}>
+              Signed Users & Sign-In Approvals ({filteredUsers.length})
+            </h2>
+            <p
+              style={{
+                margin: "4px 0 0",
+                fontSize: "0.84rem",
+                color: "var(--text-muted)",
+              }}
+            >
+              Review registered/signed-in users, approve sign-ins, or cancel
+              unwanted sign-in access.
+            </p>
+          </div>
+          <input
+            type="text"
+            placeholder="Search user, phone, email, or status..."
+            value={userFilter}
+            onChange={(e) => setUserFilter(e.target.value)}
+            style={{
+              minWidth: "240px",
+              padding: "8px 12px",
+              borderRadius: "10px",
+              border: "1px solid var(--border)",
+              background: "var(--bg-surface)",
+              color: "var(--text-main)",
+              fontSize: "0.86rem",
+            }}
+          />
+        </div>
+
+        {filteredUsers.length === 0 ? (
+          <p style={{ color: "var(--text-muted)", margin: 0 }}>
+            No users match your filter.
+          </p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table
+              style={{
+                width: "100%",
+                borderCollapse: "collapse",
+                fontSize: "0.86rem",
+              }}
+            >
+              <thead>
+                <tr
+                  style={{
+                    textAlign: "left",
+                    borderBottom: "1px solid var(--border)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  <th style={{ padding: "10px 10px" }}>User</th>
+                  <th style={{ padding: "10px 10px" }}>Role</th>
+                  <th style={{ padding: "10px 10px" }}>Phone</th>
+                  <th style={{ padding: "10px 10px" }}>Email OTP</th>
+                  <th style={{ padding: "10px 10px" }}>Sign-In Status</th>
+                  <th style={{ padding: "10px 10px" }}>Last Login</th>
+                  <th style={{ padding: "10px 10px" }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredUsers.map((u) => {
+                  const sStatus = u.signin_status || "approved";
+                  const isCancelled = sStatus === "cancelled";
+                  return (
+                    <tr
+                      key={u.id}
+                      style={{ borderBottom: "1px solid var(--border)" }}
+                    >
+                      <td style={{ padding: "10px 10px" }}>
+                        <strong>{u.username}</strong>
+                        {u.is_currently_online && (
+                          <span
+                            style={{
+                              marginLeft: "6px",
+                              fontSize: "0.7rem",
+                              fontWeight: 700,
+                              color: "#15803d",
+                            }}
+                          >
+                            ● Online
+                          </span>
+                        )}
+                        <div
+                          style={{
+                            fontSize: "0.78rem",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          {u.email || "No email"}
+                        </div>
+                      </td>
+                      <td style={{ padding: "10px 10px" }}>{u.role}</td>
+                      <td style={{ padding: "10px 10px" }}>
+                        {u.phone_number || "—"}
+                      </td>
+                      <td style={{ padding: "10px 10px" }}>
+                        {u.is_email_verified === false ? (
+                          <span style={{ color: "#b45309", fontWeight: 700 }}>
+                            Unverified
+                          </span>
+                        ) : (
+                          <span style={{ color: "#15803d", fontWeight: 700 }}>
+                            Verified
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ padding: "10px 10px" }}>
+                        <span
+                          style={{
+                            fontSize: "0.72rem",
+                            fontWeight: 800,
+                            padding: "2px 8px",
+                            borderRadius: "999px",
+                            background: isCancelled
+                              ? "#fee2e2"
+                              : sStatus === "pending"
+                              ? "#fef3c7"
+                              : "#dcfce7",
+                            color: isCancelled
+                              ? "#b91c1c"
+                              : sStatus === "pending"
+                              ? "#b45309"
+                              : "#15803d",
+                          }}
+                        >
+                          {sStatus.toUpperCase()}
+                        </span>
+                      </td>
+                      <td
+                        style={{
+                          padding: "10px 10px",
+                          color: "var(--text-muted)",
+                          fontSize: "0.8rem",
+                        }}
+                      >
+                        {u.last_login_at
+                          ? new Date(u.last_login_at).toLocaleString()
+                          : "Never"}
+                      </td>
+                      <td style={{ padding: "10px 10px" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            gap: "6px",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          {!u.is_superuser && sStatus !== "approved" && (
+                            <button
+                              type="button"
+                              className="ql-btn-primary"
+                              style={{
+                                fontSize: "0.76rem",
+                                padding: "5px 10px",
+                              }}
+                              disabled={
+                                busyOrderKey === `signin-approve-${u.id}`
+                              }
+                              onClick={() =>
+                                handleSigninReview(u, "approve")
+                              }
+                            >
+                              Approve Sign-In
+                            </button>
+                          )}
+                          {!u.is_superuser && sStatus !== "cancelled" && (
+                            <button
+                              type="button"
+                              className="ql-btn-ghost"
+                              style={{
+                                fontSize: "0.76rem",
+                                padding: "5px 10px",
+                                color: "#b91c1c",
+                              }}
+                              disabled={
+                                busyOrderKey === `signin-cancel-${u.id}`
+                              }
+                              onClick={() => handleSigninReview(u, "cancel")}
+                            >
+                              Cancel Sign-In
+                            </button>
+                          )}
+                          {u.role === "assistant" && !u.is_superuser && (
+                            <button
+                              type="button"
+                              className="ql-btn-ghost"
+                              style={{
+                                fontSize: "0.76rem",
+                                padding: "5px 10px",
+                              }}
+                              disabled={busyOrderKey === `role-${u.id}`}
+                              onClick={() =>
+                                handleToggleAssistantApproval(u)
+                              }
+                            >
+                              {u.is_approved
+                                ? "Unapprove Asst"
+                                : "Approve Asst"}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {pendingQuoteOrders.length > 0 && (
         <div style={{ ...panelStyle, marginBottom: "24px" }}>
@@ -988,7 +1286,8 @@ export default function Dashboard() {
                     }}
                   >
                     Order KES {Number(order.amount_kes || 0).toLocaleString()} •
-                    Status: {order.status}
+                    Phone: {order.assistant_phone || "N/A"} • Status:{" "}
+                    {order.status}
                     {order.commission_reference
                       ? ` • Ref: ${order.commission_reference}`
                       : ""}

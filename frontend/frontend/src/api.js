@@ -215,6 +215,12 @@ export const authAPI = {
   register(payload) {
     return request("/api/auth/register/", { method: "POST", body: payload, auth: false });
   },
+  sendOtp(payload) {
+    return request("/api/auth/send-otp/", { method: "POST", body: payload, auth: false });
+  },
+  verifyOtp(payload) {
+    return request("/api/auth/verify-otp/", { method: "POST", body: payload, auth: false });
+  },
   login(credentials) {
     return request("/api/token/", { method: "POST", body: credentials, auth: false });
   },
@@ -271,6 +277,7 @@ export const ordersAPI = {
     return request(`/api/orders/${orderId}/mpesa-stk/`, {
       method: "POST",
       body: { phone_number: phoneNumber },
+      timeoutMs: 35000,
     });
   },
   recordManualPayment(orderId, { mpesa_receipt, phone_number, amount_kes }) {
@@ -326,6 +333,12 @@ export const adminAPI = {
       body: { is_approved: isApproved },
     });
   },
+  reviewSignin(userId, action) {
+    return request(`/api/admin/users/${userId}/signin-review/`, {
+      method: "POST",
+      body: { action },
+    });
+  },
   assignOrderToAssistant(orderId, assistantId, force = false) {
     return request(`/api/admin/orders/${orderId}/assign/`, {
       method: "POST",
@@ -343,7 +356,10 @@ export const adminAPI = {
       },
     });
   },
-  disburseCommission(orderId, { commission_amount_kes, commission_reference }) {
+  disburseCommission(
+    orderId,
+    { commission_amount_kes, commission_reference, phone_number, use_b2c }
+  ) {
     return request(`/api/admin/orders/${orderId}/disburse-commission/`, {
       method: "POST",
       body: {
@@ -351,6 +367,8 @@ export const adminAPI = {
           ? { commission_amount_kes }
           : {}),
         ...(commission_reference ? { commission_reference } : {}),
+        ...(phone_number ? { phone_number } : {}),
+        ...(use_b2c !== undefined ? { use_b2c } : {}),
       },
     });
   },
