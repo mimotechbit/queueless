@@ -65,12 +65,20 @@ class RegisterSerializer(serializers.Serializer):
             )
             profile, created = UserProfile.objects.get_or_create(
                 user=user,
-                defaults={"phone_number": phone_number, "role": role},
+                defaults={
+                    "phone_number": phone_number,
+                    "role": role,
+                    "is_approved": role != "assistant",
+                },
             )
             if not created:
                 profile.phone_number = phone_number
                 profile.role = role
-                profile.save(update_fields=["phone_number", "role"])
+                if hasattr(profile, "is_approved"):
+                    profile.is_approved = role != "assistant"
+                    profile.save(update_fields=["phone_number", "role", "is_approved"])
+                else:
+                    profile.save(update_fields=["phone_number", "role"])
         return user
 
 
@@ -89,7 +97,7 @@ class QueueLessTokenObtainPairSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
         data = super().validate(attrs)
         profile = getattr(self.user, "profile", None)
-        if profile:
+        if profile and hasattr(profile, "mark_logged_in"):
             profile.mark_logged_in()
 
         resolved_role = (
