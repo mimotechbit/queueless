@@ -1168,38 +1168,71 @@ class AdminOverviewView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        users_qs = User.objects.select_related("profile").order_by("-date_joined")
         orders_qs = QueueOrder.objects.select_related("client", "assistant").all()
         assistants_qs = UserProfile.objects.select_related("user").filter(role="assistant")
         complaints_qs = Complaint.objects.select_related("client", "order").all()
         ledger_qs = PaymentLedgerEntry.objects.select_related("order", "user").all()
 
+        users_data = []
+        for u in users_qs:
+            prof = getattr(u, "profile", None)
+            users_data.append(
+                {
+                    "id": u.id,
+                    "username": u.username,
+                    "email": u.email,
+                    "role": "admin" if u.is_superuser else getattr(prof, "role", "client"),
+                    "phone_number": getattr(prof, "phone_number", ""),
+                    "is_approved": getattr(prof, "is_approved", True),
+                    "is_available": getattr(prof, "is_available", True),
+                    "is_email_verified": getattr(prof, "is_email_verified", True),
+                    "signin_status": getattr(prof, "signin_status", "approved"),
+                    "last_login_at": getattr(prof, "last_login_at", None),
+                    "is_currently_online": getattr(prof, "is_currently_online", False),
+                    "is_superuser": u.is_superuser,
+                }
+            )
+
+        assistants_data = FreeAssistantSerializer(assistants_qs, many=True).data
+        free_assistants_count = sum(1 for a in assistants_data if a.get("is_free"))
+        approved_assistants_count = sum(1 for a in assistants_data if a.get("is_approved"))
+
+        client_payments_qs = ledger_qs.filter(direction="client_payment")
+        commissions_qs = ledger_qs.filter(direction="assistant_commission")
+
         total_collected = (
-            ledger_qs.filter(direction="client_payment").aggregate(
-                total=Sum("amount_kes")
-            )["total"]
+            client_payments_qs.aggregate(total=Sum("amount_kes"))["total"]
             or Decimal("0.00")
         )
         total_disbursed = (
-            ledger_qs.filter(direction="assistant_commission").aggregate(
-                total=Sum("amount_kes")
-            )["total"]
+            commissions_qs.aggregate(total=Sum("amount_kes"))["total"]
             or Decimal("0.00")
         )
+        pending_quotes_count = orders_qs.filter(status="pending_quote").count()
 
         return Response(
             {
+                "users": users_data,
                 "orders": QueueOrderSerializer(
                     orders_qs, many=True, context={"request": request}
                 ).data,
-                "assistants": FreeAssistantSerializer(assistants_qs, many=True).data,
+                "assistants": assistants_data,
                 "complaints": ComplaintSerializer(complaints_qs, many=True).data,
                 "ledger": PaymentLedgerEntrySerializer(ledger_qs[:50], many=True).data,
                 "summary": {
+                    "signed_users": users_qs.count(),
+                    "total_users": users_qs.count(),
+                    "pending_quotes": pending_quotes_count,
+                    "free_assistants": free_assistants_count,
+                    "approved_assistants": approved_assistants_count,
+                    "client_payments_count": client_payments_qs.count(),
                     "total_orders": orders_qs.count(),
                     "active_orders": orders_qs.filter(
                         status__in=ACTIVE_ORDER_STATUSES
                     ).count(),
                     "total_collected_kes": str(total_collected),
+                    "commissions_paid_kes": str(total_disbursed),
                     "total_disbursed_kes": str(total_disbursed),
                 },
             },
