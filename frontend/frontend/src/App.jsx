@@ -12,7 +12,7 @@ import Home from "./pages/Home";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import Requestservice from "./pages/Requestservice";
-import ClientHub from "./pages/ClientHub";
+import ClientHub from "./pages/Clienthub";
 import AssistantTasks from "./pages/AssistantTasks";
 import Dashboard from "./pages/Dashboard";
 import FloatingSupportWidgets from "./pages/FloatingSupportWidgets";
