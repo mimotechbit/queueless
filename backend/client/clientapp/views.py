@@ -1,18 +1,18 @@
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
+import base64
 import json
 import os
 import random
 import re
 import threading
-import base64
 from urllib import error as url_error
 from urllib import request as url_request
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -23,6 +23,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from .models import Complaint, PaymentLedgerEntry, QueueOrder, UserProfile
 from .serializers import (
     ComplaintSerializer,
+    FreeAssistantSerializer,
     PaymentLedgerEntrySerializer,
     QueueLessTokenObtainPairSerializer,
     QueueOrderSerializer,
@@ -90,8 +91,8 @@ def _parse_decimal(value, field_name="amount_kes"):
 def _record_ledger_entry(
     order, user, direction, amount_kes, phone_number="", mpesa_receipt="", notes=""
 ):
-    if not _model_has_field(order, "pk") or not order.pk:
-        return
+    if order is not None and (not _model_has_field(order, "pk") or not order.pk):
+        order = None
     PaymentLedgerEntry.objects.create(
         order=order,
         user=user,
@@ -905,4 +906,520 @@ class OrderMpesaStkPushView(APIView):
                 "detail": "M-Pesa STK Push is not configured on the server yet. Use manual M-Pesa confirmation or configure MPESA_* environment variables."
             },
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+
+class OrderRecordManualPaymentView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Only administrators can record manual payments."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        order = QueueOrder.objects.filter(pk=pk).first()
+        if not order:
+            return Response(
+                {"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+
+        amount_dec = order.amount_kes
+        if "amount_kes" in request.data and request.data.get("amount_kes") not in (
+            None,
+            "",
+        ):
+            parsed, err = _parse_decimal(request.data.get("amount_kes"), "amount_kes")
+            if err:
+                return err
+            amount_dec = parsed
+
+        receipt = (request.data.get("mpesa_receipt") or "").strip().upper()
+        phone_254 = normalize_ke_phone(request.data.get("phone_number") or "")
+
+        order.amount_kes = amount_dec
+        order.status = "paid"
+        order.paid_at = order.paid_at or timezone.now()
+        update_fields = ["amount_kes", "status", "paid_at"]
+        if _model_has_field(order, "payment_method"):
+            order.payment_method = "manual_recorded"
+            update_fields.append("payment_method")
+        if receipt and _model_has_field(order, "mpesa_receipt"):
+            order.mpesa_receipt = receipt
+            update_fields.append("mpesa_receipt")
+        if phone_254 and _model_has_field(order, "mpesa_phone"):
+            order.mpesa_phone = f"+{phone_254}"
+            update_fields.append("mpesa_phone")
+        if _model_has_field(order, "updated_at"):
+            update_fields.append("updated_at")
+        order.save(update_fields=update_fields)
+
+        _record_ledger_entry(
+            order=order,
+            user=order.client,
+            direction="client_payment",
+            amount_kes=amount_dec,
+            phone_number=f"+{phone_254}" if phone_254 else "",
+            mpesa_receipt=receipt,
+            notes=(request.data.get("notes") or "Manual payment recorded by admin"),
+        )
+        return Response(
+            QueueOrderSerializer(order, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class OrderCancelView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        order = QueueOrder.objects.filter(pk=pk).first()
+        if not order:
+            return Response(
+                {"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        if (
+            not is_superuser_or_admin(request.user)
+            and order.client_id != request.user.id
+        ):
+            return Response(
+                {"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN
+            )
+        if order.status == "completed":
+            return Response(
+                {"detail": "Completed orders cannot be cancelled."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        order.status = "cancelled"
+        update_fields = ["status"]
+        if _model_has_field(order, "updated_at"):
+            update_fields.append("updated_at")
+        order.save(update_fields=update_fields)
+        return Response(
+            QueueOrderSerializer(order, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class MpesaStkCallbackView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        stk_callback = (
+            request.data.get("Body", {}).get("stkCallback")
+            if isinstance(request.data, dict)
+            else None
+        ) or (request.data if isinstance(request.data, dict) else {})
+
+        result_code = stk_callback.get("ResultCode")
+        checkout_req_id = stk_callback.get("CheckoutRequestID") or ""
+        merchant_req_id = stk_callback.get("MerchantRequestID") or ""
+
+        order = None
+        if checkout_req_id and _model_has_field(QueueOrder, "stk_checkout_request_id"):
+            order = QueueOrder.objects.filter(
+                stk_checkout_request_id=checkout_req_id
+            ).first()
+        if not order and merchant_req_id and _model_has_field(
+            QueueOrder, "stk_merchant_request_id"
+        ):
+            order = QueueOrder.objects.filter(
+                stk_merchant_request_id=merchant_req_id
+            ).first()
+
+        if order and str(result_code) == "0":
+            items = (
+                stk_callback.get("CallbackMetadata", {}).get("Item", [])
+                if isinstance(stk_callback.get("CallbackMetadata"), dict)
+                else []
+            )
+            meta_map = {
+                item.get("Name"): item.get("Value")
+                for item in items
+                if isinstance(item, dict) and item.get("Name")
+            }
+            receipt = str(meta_map.get("MpesaReceiptNumber") or "").strip().upper()
+            phone_val = normalize_ke_phone(str(meta_map.get("PhoneNumber") or ""))
+
+            order.status = "paid"
+            order.paid_at = order.paid_at or timezone.now()
+            update_fields = ["status", "paid_at"]
+            if receipt and _model_has_field(order, "mpesa_receipt"):
+                order.mpesa_receipt = receipt
+                update_fields.append("mpesa_receipt")
+            if phone_val and _model_has_field(order, "mpesa_phone"):
+                order.mpesa_phone = f"+{phone_val}"
+                update_fields.append("mpesa_phone")
+            if _model_has_field(order, "payment_method"):
+                order.payment_method = "mpesa_stk"
+                update_fields.append("payment_method")
+            if _model_has_field(order, "updated_at"):
+                update_fields.append("updated_at")
+            order.save(update_fields=update_fields)
+
+            _record_ledger_entry(
+                order=order,
+                user=order.client,
+                direction="client_payment",
+                amount_kes=order.amount_kes,
+                phone_number=f"+{phone_val}" if phone_val else "",
+                mpesa_receipt=receipt,
+                notes="M-Pesa STK callback confirmed",
+            )
+
+        return Response({"ResultCode": 0, "ResultDesc": "Accepted"}, status=status.HTTP_200_OK)
+
+
+class MpesaB2cResultView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        return Response({"ResultCode": 0, "ResultDesc": "Accepted"}, status=status.HTTP_200_OK)
+
+
+class MpesaB2cTimeoutView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        return Response({"ResultCode": 0, "ResultDesc": "Accepted"}, status=status.HTTP_200_OK)
+
+
+class ComplaintListCreateView(generics.ListCreateAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = ComplaintSerializer
+
+    def get_queryset(self):
+        if is_superuser_or_admin(self.request.user):
+            return Complaint.objects.select_related("client", "order").all()
+        return Complaint.objects.select_related("client", "order").filter(
+            client=self.request.user
+        )
+
+    def perform_create(self, serializer):
+        serializer.save(client=self.request.user)
+
+
+class ComplaintStatusUpdateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Only administrators can update complaint status."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        complaint = Complaint.objects.filter(pk=pk).first()
+        if not complaint:
+            return Response(
+                {"detail": "Complaint not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        new_status = (request.data.get("status") or "").strip()
+        if not new_status:
+            return Response(
+                {"status": "Status is required."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        complaint.status = new_status
+        complaint.save(update_fields=["status"])
+        return Response(ComplaintSerializer(complaint).data, status=status.HTTP_200_OK)
+
+
+class ChatbotAssistantView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        message = (request.data.get("message") or "").strip()
+        if not message:
+            return Response(
+                {"message": "Message cannot be empty."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        lowered = message.lower()
+        if "pay" in lowered or "mpesa" in lowered or "quote" in lowered:
+            reply = (
+                "Once an admin sets a KES quote on your order, you can pay via M-Pesa STK Push "
+                "or record your M-Pesa receipt on the order details/dashboard."
+            )
+        elif "track" in lowered or "status" in lowered or "where" in lowered:
+            reply = (
+                "Open your order's live tracking view to see real-time status, stage updates, "
+                "ETA, and assistant location."
+            )
+        elif "assistant" in lowered or "queue" in lowered:
+            reply = (
+                "Approved assistants accept paid/quoted errands and update progress as they move, "
+                "stand in queue, and complete your errand."
+            )
+        else:
+            reply = (
+                "I can help you check order quotes, M-Pesa payments, live tracking stages, "
+                "and assistant assignments on QueueLess Kenya."
+            )
+        return Response({"reply": reply}, status=status.HTTP_200_OK)
+
+
+class AdminOverviewView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Administrator privileges required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        orders_qs = QueueOrder.objects.select_related("client", "assistant").all()
+        assistants_qs = UserProfile.objects.select_related("user").filter(role="assistant")
+        complaints_qs = Complaint.objects.select_related("client", "order").all()
+        ledger_qs = PaymentLedgerEntry.objects.select_related("order", "user").all()
+
+        total_collected = (
+            ledger_qs.filter(direction="client_payment").aggregate(
+                total=Sum("amount_kes")
+            )["total"]
+            or Decimal("0.00")
+        )
+        total_disbursed = (
+            ledger_qs.filter(direction="assistant_commission").aggregate(
+                total=Sum("amount_kes")
+            )["total"]
+            or Decimal("0.00")
+        )
+
+        return Response(
+            {
+                "orders": QueueOrderSerializer(
+                    orders_qs, many=True, context={"request": request}
+                ).data,
+                "assistants": FreeAssistantSerializer(assistants_qs, many=True).data,
+                "complaints": ComplaintSerializer(complaints_qs, many=True).data,
+                "ledger": PaymentLedgerEntrySerializer(ledger_qs[:50], many=True).data,
+                "summary": {
+                    "total_orders": orders_qs.count(),
+                    "active_orders": orders_qs.filter(
+                        status__in=ACTIVE_ORDER_STATUSES
+                    ).count(),
+                    "total_collected_kes": str(total_collected),
+                    "total_disbursed_kes": str(total_disbursed),
+                },
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminApproveAssistantView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, user_id):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Administrator privileges required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        target_user = User.objects.filter(pk=user_id).first()
+        if not target_user:
+            return Response(
+                {"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        profile, _ = UserProfile.objects.get_or_create(
+            user=target_user,
+            defaults={"phone_number": f"user-{target_user.pk}", "role": "assistant"},
+        )
+        approved = request.data.get("is_approved")
+        profile.is_approved = True if approved is None else bool(approved)
+        profile.save(update_fields=["is_approved"])
+        return Response(
+            {
+                "message": "Assistant approval updated.",
+                "user_id": target_user.id,
+                "is_approved": profile.is_approved,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminReviewSigninView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, user_id):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Administrator privileges required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        target_user = User.objects.filter(pk=user_id).first()
+        if not target_user:
+            return Response(
+                {"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        profile, _ = UserProfile.objects.get_or_create(
+            user=target_user,
+            defaults={"phone_number": f"user-{target_user.pk}", "role": "client"},
+        )
+        new_signin_status = (request.data.get("signin_status") or "approved").strip()
+        if new_signin_status not in ("approved", "cancelled"):
+            return Response(
+                {"signin_status": "Must be 'approved' or 'cancelled'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if _model_has_field(profile, "signin_status"):
+            profile.signin_status = new_signin_status
+            profile.save(update_fields=["signin_status"])
+        return Response(
+            {
+                "message": "Sign-in status updated.",
+                "user_id": target_user.id,
+                "signin_status": new_signin_status,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminAssignOrderView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Administrator privileges required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        order = QueueOrder.objects.filter(pk=pk).first()
+        if not order:
+            return Response(
+                {"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        assistant_id = request.data.get("assistant_id") or request.data.get("assistant")
+        assistant_user = User.objects.filter(pk=assistant_id).first()
+        if not assistant_user:
+            return Response(
+                {"assistant_id": "Assistant user not found."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        order.assistant = assistant_user
+        if order.status in ("pending_quote", "awaiting_payment", "paid"):
+            order.status = "assigned"
+        if _model_has_field(order, "assigned_at") and not order.assigned_at:
+            order.assigned_at = timezone.now()
+        update_fields = ["assistant", "status"]
+        if _model_has_field(order, "assigned_at"):
+            update_fields.append("assigned_at")
+        if _model_has_field(order, "updated_at"):
+            update_fields.append("updated_at")
+        order.save(update_fields=update_fields)
+
+        return Response(
+            QueueOrderSerializer(order, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminQuoteOrderView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Administrator privileges required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        order = QueueOrder.objects.filter(pk=pk).first()
+        if not order:
+            return Response(
+                {"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        amount_dec, err = _parse_decimal(request.data.get("amount_kes"), "amount_kes")
+        if err:
+            return err
+
+        order.amount_kes = amount_dec
+        if order.status == "pending_quote":
+            order.status = "awaiting_payment"
+        update_fields = ["amount_kes", "status"]
+        if _model_has_field(order, "quoted_at"):
+            order.quoted_at = order.quoted_at or timezone.now()
+            update_fields.append("quoted_at")
+        if _model_has_field(order, "updated_at"):
+            update_fields.append("updated_at")
+        order.save(update_fields=update_fields)
+
+        return Response(
+            QueueOrderSerializer(order, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminDisburseCommissionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not is_superuser_or_admin(request.user):
+            return Response(
+                {"detail": "Administrator privileges required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        order = QueueOrder.objects.select_related("assistant").filter(pk=pk).first()
+        if not order:
+            return Response(
+                {"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+
+        raw_amount = request.data.get("commission_amount_kes") or request.data.get(
+            "amount_kes"
+        )
+        if raw_amount not in (None, ""):
+            commission_dec, err = _parse_decimal(raw_amount, "commission_amount_kes")
+            if err:
+                return err
+        else:
+            commission_dec = (order.amount_kes * Decimal("0.70")).quantize(
+                Decimal("0.01")
+            )
+
+        reference = (request.data.get("commission_reference") or "").strip().upper()
+        recipient_user = order.assistant or order.client
+        assistant_profile = (
+            getattr(order.assistant, "profile", None) if order.assistant else None
+        )
+        phone_val = assistant_profile.phone_number if assistant_profile else ""
+
+        if _model_has_field(order, "commission_amount_kes"):
+            order.commission_amount_kes = commission_dec
+        if _model_has_field(order, "commission_status"):
+            order.commission_status = "paid"
+        if reference and _model_has_field(order, "commission_reference"):
+            order.commission_reference = reference
+        if _model_has_field(order, "commission_paid_at"):
+            order.commission_paid_at = timezone.now()
+
+        order_updates = [
+            f
+            for f in (
+                "commission_amount_kes",
+                "commission_status",
+                "commission_reference",
+                "commission_paid_at",
+                "updated_at",
+            )
+            if _model_has_field(order, f)
+        ]
+        if order_updates:
+            if _model_has_field(order, "updated_at"):
+                order.updated_at = timezone.now()
+            order.save(update_fields=order_updates)
+
+        _record_ledger_entry(
+            order=order,
+            user=recipient_user,
+            direction="assistant_commission",
+            amount_kes=commission_dec,
+            phone_number=phone_val,
+            mpesa_receipt=reference,
+            notes="Assistant commission disbursed",
+        )
+
+        return Response(
+            QueueOrderSerializer(order, context={"request": request}).data,
+            status=status.HTTP_200_OK,
         )
