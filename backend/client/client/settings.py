@@ -205,6 +205,7 @@ MAILERS = {
             **({"password": _smtp_password} if _smtp_password else {}),
             "use_tls": _use_tls,
             "use_ssl": _use_ssl,
+            "timeout": int(os.getenv("EMAIL_TIMEOUT", "15")),
         },
     },
 }
