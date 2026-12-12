@@ -9,8 +9,8 @@ import {
   isSuperuserAccount,
 } from "./api";
 import Home from "./pages/Home";
-import Login from "./pages/login";
-import Signup from "./pages/signup";
+import Login from "./pages/Login";
+import Signup from "./pages/Signup";
 import Requestservice from "./pages/Requestservice";
 import ClientHub from "./pages/ClientHub";
 import AssistantTasks from "./pages/AssistantTasks";
