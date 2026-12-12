@@ -1215,17 +1215,23 @@ class AdminOverviewView(APIView):
         )
         pending_quotes_count = orders_qs.filter(status="pending_quote").count()
 
+        orders_data = QueueOrderSerializer(
+            orders_qs, many=True, context={"request": request}
+        ).data
+        ledger_data = PaymentLedgerEntrySerializer(ledger_qs[:50], many=True).data
+
         return Response(
             {
                 "users": users_data,
-                "orders": QueueOrderSerializer(
-                    orders_qs, many=True, context={"request": request}
-                ).data,
+                "registered_users": users_data,
+                "orders": orders_data,
+                "client_requests": orders_data,
                 "assistants": assistants_data,
                 "approved_assistants": approved_assistants,
                 "free_assistants": free_assistants,
                 "complaints": ComplaintSerializer(complaints_qs, many=True).data,
-                "ledger": PaymentLedgerEntrySerializer(ledger_qs[:50], many=True).data,
+                "ledger": ledger_data,
+                "payment_ledger": ledger_data,
                 "summary": {
                     "signed_users": users_qs.count(),
                     "total_users": users_qs.count(),
