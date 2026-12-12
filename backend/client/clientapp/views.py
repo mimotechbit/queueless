@@ -1195,8 +1195,12 @@ class AdminOverviewView(APIView):
             )
 
         assistants_data = FreeAssistantSerializer(assistants_qs, many=True).data
-        free_assistants_count = sum(1 for a in assistants_data if a.get("is_free"))
-        approved_assistants_count = sum(1 for a in assistants_data if a.get("is_approved"))
+        approved_assistants = [a for a in assistants_data if a.get("is_approved")]
+        free_assistants = [
+            a
+            for a in approved_assistants
+            if a.get("is_free") is not False and (a.get("active_tasks_count") or 0) == 0
+        ]
 
         client_payments_qs = ledger_qs.filter(direction="client_payment")
         commissions_qs = ledger_qs.filter(direction="assistant_commission")
@@ -1218,14 +1222,16 @@ class AdminOverviewView(APIView):
                     orders_qs, many=True, context={"request": request}
                 ).data,
                 "assistants": assistants_data,
+                "approved_assistants": approved_assistants,
+                "free_assistants": free_assistants,
                 "complaints": ComplaintSerializer(complaints_qs, many=True).data,
                 "ledger": PaymentLedgerEntrySerializer(ledger_qs[:50], many=True).data,
                 "summary": {
                     "signed_users": users_qs.count(),
                     "total_users": users_qs.count(),
                     "pending_quotes": pending_quotes_count,
-                    "free_assistants": free_assistants_count,
-                    "approved_assistants": approved_assistants_count,
+                    "free_assistants": len(free_assistants),
+                    "approved_assistants": len(approved_assistants),
                     "client_payments_count": client_payments_qs.count(),
                     "total_orders": orders_qs.count(),
                     "active_orders": orders_qs.filter(
@@ -1238,7 +1244,6 @@ class AdminOverviewView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-
 
 class AdminApproveAssistantView(APIView):
     permission_classes = [IsAuthenticated]
@@ -1289,15 +1294,29 @@ class AdminReviewSigninView(APIView):
             user=target_user,
             defaults={"phone_number": f"user-{target_user.pk}", "role": "client"},
         )
-        new_signin_status = (request.data.get("signin_status") or "approved").strip()
-        if new_signin_status not in ("approved", "cancelled"):
+
+        raw_action = (
+            request.data.get("signin_status")
+            or request.data.get("action")
+            or "approved"
+        ).strip().lower()
+        action_map = {
+            "approve": "approved",
+            "approved": "approved",
+            "cancel": "cancelled",
+            "cancelled": "cancelled",
+        }
+        new_signin_status = action_map.get(raw_action)
+        if not new_signin_status:
             return Response(
-                {"signin_status": "Must be 'approved' or 'cancelled'."},
+                {"detail": "Action must be 'approve' or 'cancel'."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
         if _model_has_field(profile, "signin_status"):
             profile.signin_status = new_signin_status
             profile.save(update_fields=["signin_status"])
+
         return Response(
             {
                 "message": "Sign-in status updated.",
