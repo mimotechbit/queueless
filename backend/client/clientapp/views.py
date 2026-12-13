@@ -6,6 +6,10 @@ import os
 import random
 import re
 import threading
+import logging
+import requests
+
+logger = logging.getLogger(__name__)
 from urllib import error as url_error
 from urllib import request as url_request
 
@@ -104,23 +108,53 @@ def _record_ledger_entry(
     )
 
 
-def _send_otp_email_async(recipient: str, from_email: str, username: str, otp_code: str):
-    try:
-        send_mail(
-            subject="QueueLess Kenya — Your Email Verification OTP",
-            message=(
-                f"Hello {username},\n\n"
-                f"Your QueueLess Kenya verification code is: {otp_code}\n"
-                f"It expires in 10 minutes.\n\n"
-                f"If you did not request this code, please ignore this email."
-            ),
-            from_email=from_email,
-            recipient_list=[recipient],
-            fail_silently=True,
-        )
-    except Exception:
-        pass
+import logging
+import requests
 
+logger = logging.getLogger(__name__)
+
+
+def _send_otp_email_async(recipient: str, from_email: str, username: str, otp_code: str):
+    webhook_url = _cfg("GMAIL_WEBHOOK_URL")
+    webhook_token = _cfg("GMAIL_WEBHOOK_TOKEN")
+    body_text = (
+        f"Hello {username},\n\n"
+        f"Your QueueLess Kenya verification code is: {otp_code}\n"
+        f"It expires in 10 minutes.\n\n"
+        f"If you did not request this code, please ignore this email."
+    )
+
+    if not webhook_url or not webhook_token:
+        logger.error(
+            "Missing GMAIL_WEBHOOK_URL or GMAIL_WEBHOOK_TOKEN; OTP not sent to %s",
+            recipient,
+        )
+        return
+
+    try:
+        resp = requests.post(
+            webhook_url,
+            json={
+                "token": webhook_token,
+                "to": recipient,
+                "subject": "QueueLess Kenya — Your Email Verification OTP",
+                "body": body_text,
+                "name": "QueueLess Kenya",
+            },
+            timeout=20,
+        )
+        data = resp.json() if resp.content else {}
+        if resp.status_code >= 400 or not data.get("ok"):
+            logger.error(
+                "Gmail Apps Script OTP error for %s: HTTP %s - %s",
+                recipient,
+                resp.status_code,
+                resp.text,
+            )
+        else:
+            logger.info("OTP email sent via Gmail Apps Script to %s", recipient)
+    except Exception as exc:
+        logger.exception("Gmail Apps Script OTP dispatch failed for %s: %s", recipient, exc)
 
 def _issue_and_send_email_otp(user, profile: UserProfile):
     otp_code = f"{random.randint(0, 999999):06d}"

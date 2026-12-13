@@ -78,6 +78,7 @@ export default function Dashboard() {
       );
       setTrackedOrderId((prev) => prev ?? activeList[0]?.id ?? null);
     } catch (err) {
+      logger.error("Error fetching admin dispatch data:", err);
       setErrorMsg(err?.message || "Failed to load admin dispatch data.");
     } finally {
       setLoading(false);
