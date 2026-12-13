@@ -44,11 +44,15 @@ export default function Dashboard() {
   const fetchDispatchData = useCallback(async () => {
     try {
       const data = await adminAPI.overview();
-      const allOrders = Array.isArray(data?.client_requests)
+    const allOrders = Array.isArray(data?.client_requests)
         ? data.client_requests
+        : Array.isArray(data?.orders)
+        ? data.orders
         : [];
       const usersList = Array.isArray(data?.registered_users)
         ? data.registered_users
+        : Array.isArray(data?.users)
+        ? data.users
         : [];
       const freeList = Array.isArray(data?.free_assistants)
         ? data.free_assistants
@@ -58,6 +62,8 @@ export default function Dashboard() {
         : [];
       const ledgerList = Array.isArray(data?.payment_ledger)
         ? data.payment_ledger
+        : Array.isArray(data?.ledger)
+        ? data.ledger
         : [];
 
       setRegisteredUsers(usersList);
