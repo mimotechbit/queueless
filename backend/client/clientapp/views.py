@@ -143,13 +143,38 @@ def _send_otp_email_async(recipient: str, from_email: str, username: str, otp_co
             },
             timeout=20,
         )
-        data = resp.json() if resp.content else {}
-        if resp.status_code >= 400 or not data.get("ok"):
+       try:
+        resp = requests.post(
+            webhook_url,
+            json={
+                "token": webhook_token,
+                "to": recipient,
+                "subject": "QueueLess Kenya — Your Email Verification OTP",
+                "body": body_text,
+                "name": "QueueLess Kenya",
+            },
+            timeout=20,
+        )
+        raw_body = (resp.text or "").strip()
+        data = {}
+        if raw_body:
+            try:
+                data = resp.json()
+            except ValueError:
+                logger.error(
+                    "Gmail Apps Script returned non-JSON for %s (HTTP %s): %s",
+                    recipient,
+                    resp.status_code,
+                    raw_body[:300],
+                )
+                return
+
+        if resp.status_code >= 400 or (isinstance(data, dict) and data.get("ok") is False):
             logger.error(
                 "Gmail Apps Script OTP error for %s: HTTP %s - %s",
                 recipient,
                 resp.status_code,
-                resp.text,
+                raw_body[:300],
             )
         else:
             logger.info("OTP email sent via Gmail Apps Script to %s", recipient)
