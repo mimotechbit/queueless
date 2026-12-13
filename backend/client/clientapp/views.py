@@ -143,18 +143,6 @@ def _send_otp_email_async(recipient: str, from_email: str, username: str, otp_co
             },
             timeout=20,
         )
-       try:
-        resp = requests.post(
-            webhook_url,
-            json={
-                "token": webhook_token,
-                "to": recipient,
-                "subject": "QueueLess Kenya — Your Email Verification OTP",
-                "body": body_text,
-                "name": "QueueLess Kenya",
-            },
-            timeout=20,
-        )
         raw_body = (resp.text or "").strip()
         data = {}
         if raw_body:
